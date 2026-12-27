@@ -6,8 +6,11 @@ import com.anupsharma12.filmdeck.data.preferences.PreferencesManager
 import com.squareup.moshi.JsonClass
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.*
@@ -64,6 +67,24 @@ interface MovieBoxApi {
         @Query("rankingListId") rankingListId: String? = null,
         @Query("page") page: Int = 1,
         @Query("perPage") perPage: Int = 100
+    ): HomeListResponse
+
+    @GET("wefeed-mobile-bff/subject-api/genre-top")
+    suspend fun getGenreTop(
+        @Query("type") type: String,
+        @Query("page") page: Int = 1,
+        @Query("perPage") perPage: Int = 50
+    ): HomeListResponse
+
+    @GET("wefeed-mobile-bff/playlist/content")
+    suspend fun getPlaylistContent(
+        @Query("page") page: Int = 1,
+        @Query("perPage") perPage: Int = 50,
+        @Query("label") label: String = "",
+        @Query("category") category: String = "",
+        @Query("recType") recType: String = "",
+        @Query("topIds") topIds: String = "",
+        @Query("tabId") tabId: Int = 0
     ): HomeListResponse
 
     @POST("home/v2/get-list")
@@ -137,20 +158,29 @@ fun hmacMd5(keyBytes: ByteArray, dataBytes: ByteArray): ByteArray {
 }
 
 class MovieBoxSignatureInterceptor(private val prefs: PreferencesManager) : Interceptor {
+    private fun isLocalInProcess(mockHost: String): Boolean {
+        return mockHost.isBlank() ||
+            mockHost.contains("127.0.0.1:3000") ||
+            mockHost.contains("localhost:3000")
+    }
+
     override fun intercept(chain: Interceptor.Chain): Response {
         val originalRequest = chain.request()
         val mockHost = prefs.mockHost
+        val useInProcessRouter = isLocalInProcess(mockHost)
 
-        if (mockHost.isNotEmpty()) {
+        if (useInProcessRouter || mockHost.isNotEmpty()) {
             val originalUrl = originalRequest.url
             val pathSegments = originalUrl.pathSegments
             val fullPath = pathSegments.joinToString("/")
             
             val newUrlBuilder = originalUrl.newBuilder()
-            mockHost.toHttpUrlOrNull()?.let { mockUrl ->
-                newUrlBuilder.scheme(mockUrl.scheme)
-                newUrlBuilder.host(mockUrl.host)
-                newUrlBuilder.port(mockUrl.port)
+            if (!useInProcessRouter) {
+                mockHost.toHttpUrlOrNull()?.let { mockUrl ->
+                    newUrlBuilder.scheme(mockUrl.scheme)
+                    newUrlBuilder.host(mockUrl.host)
+                    newUrlBuilder.port(mockUrl.port)
+                }
             }
             var isPostToGet = false
             var requestBodyString = ""
@@ -206,6 +236,23 @@ class MovieBoxSignatureInterceptor(private val prefs: PreferencesManager) : Inte
                             setQueryParameter("rankingListId", rankingListId)
                         }
                     }
+            } else if (fullPath.contains("wefeed-mobile-bff/subject-api/genre-top") || fullPath.endsWith("genre-top")) {
+                val type = originalUrl.queryParameter("type") ?: ""
+                val page = originalUrl.queryParameter("page") ?: "1"
+                val perPage = originalUrl.queryParameter("perPage") ?: "50"
+                newUrlBuilder.encodedPath("/genre-top")
+                    .setQueryParameter("type", type)
+                    .setQueryParameter("page", page)
+                    .setQueryParameter("perPage", perPage)
+            } else if (fullPath.contains("wefeed-mobile-bff/playlist/content") || fullPath.endsWith("playlist/content")) {
+                newUrlBuilder.encodedPath("/playlist-content")
+                    .setQueryParameter("page", originalUrl.queryParameter("page") ?: "1")
+                    .setQueryParameter("perPage", originalUrl.queryParameter("perPage") ?: "50")
+                    .setQueryParameter("label", originalUrl.queryParameter("label") ?: "")
+                    .setQueryParameter("category", originalUrl.queryParameter("category") ?: "")
+                    .setQueryParameter("recType", originalUrl.queryParameter("recType") ?: "")
+                    .setQueryParameter("topIds", originalUrl.queryParameter("topIds") ?: "")
+                    .setQueryParameter("tabId", originalUrl.queryParameter("tabId") ?: "0")
             } else if (fullPath.contains("wefeed-mobile-bff/subject-api/trending/v2") || fullPath.contains("trending")) {
                 newUrlBuilder.encodedPath("/trending")
                     .removeAllQueryParameters("page")
@@ -263,6 +310,33 @@ class MovieBoxSignatureInterceptor(private val prefs: PreferencesManager) : Inte
             }
 
             val newUrl = newUrlBuilder.build()
+            if (useInProcessRouter) {
+                if (requestBodyString.isEmpty() && !isPostToGet && originalRequest.body != null) {
+                    val buffer = okio.Buffer()
+                    originalRequest.body?.writeTo(buffer)
+                    requestBodyString = buffer.readUtf8()
+                }
+                val routeMethod = if (isPostToGet) "GET" else originalRequest.method
+                val routePath = newUrl.encodedPath
+                val routeQuery = newUrl.encodedQuery ?: ""
+                val (statusCode, rawJson) = MovieBoxLocalRouter.getInstance(prefs.context)
+                    .routeRequest(routeMethod, routePath, routeQuery, requestBodyString)
+
+                val rewrittenJson = if (statusCode in 200..299) {
+                    rewriteResponseJson(routePath, rawJson, mockHost, prefs.context)
+                } else {
+                    rawJson
+                }
+
+                return Response.Builder()
+                    .request(originalRequest)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(statusCode)
+                    .message(if (statusCode in 200..299) "OK" else "Error")
+                    .body(rewrittenJson.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            }
+
             val builder = originalRequest.newBuilder()
                 .url(newUrl)
                 .header("User-Agent", "MovieBoxPro/16.2.1 (Android 12; Pixel 6)")
@@ -277,26 +351,7 @@ class MovieBoxSignatureInterceptor(private val prefs: PreferencesManager) : Inte
                 val responseBody = response.body
                 if (responseBody != null) {
                     val rawJson = responseBody.string()
-                    val rewrittenJson = try {
-                        val path = newUrl.encodedPath
-                        if (path.contains("movies") || path.contains("anime") || path.contains("asian") || path.contains("western") || path.contains("category/")) {
-                            flattenCategoryJson(rawJson)
-                        } else if (path.contains("trending")) {
-                            rewriteTrendingJson(rawJson)
-                        } else if (path.contains("stream")) {
-                            rewriteStreamJson(rawJson)
-                        } else if (path.endsWith("search") || path.contains("/search")) {
-                            rewriteSearchJson(rawJson)
-                        } else if (path.contains("/detail/")) {
-                            val subjectId = path.substringAfter("/detail/").substringBefore("?").substringBefore("/")
-                            rewriteDetailJson(rawJson, subjectId, mockHost)
-                        } else {
-                            rawJson
-                        }
-                    } catch (e: Exception) {
-                        rawJson
-                    }
-                    
+                    val rewrittenJson = rewriteResponseJson(newUrl.encodedPath, rawJson, mockHost, prefs.context)
                     val contentType = responseBody.contentType()
                     val newBody = okhttp3.ResponseBody.create(contentType, rewrittenJson)
                     return response.newBuilder().body(newBody).build()
@@ -532,8 +587,8 @@ fun rewriteStreamJson(jsonStr: String): String {
     val streamList = mutableListOf<Map<String, Any?>>()
     val serverStreamList = (parsed["streamList"] ?: parsed["streams"]) as? List<Map<String, Any?>>
     
-    // If serverStreamList has more than 2 items (Auto + multiple resolutions), use it directly
-    if (!serverStreamList.isNullOrEmpty() && serverStreamList.size > 2) {
+    // Use serverStreamList directly when present so we don't synthesize fake resolutions
+    if (!serverStreamList.isNullOrEmpty()) {
         streamList.addAll(serverStreamList)
     } else if (url.isNotEmpty()) {
         val parsedRes = if (resolutions.isNotEmpty()) {
@@ -605,7 +660,38 @@ fun rewriteSearchJson(jsonStr: String): String {
     return mapAdapter.toJson(mutableParsed)
 }
 
-fun rewriteDetailJson(jsonStr: String, subjectId: String, mockHost: String): String {
+private fun rewriteResponseJson(
+    path: String,
+    rawJson: String,
+    mockHost: String,
+    context: android.content.Context
+): String {
+    return try {
+        if (path.contains("movies") || path.contains("anime") || path.contains("asian") || path.contains("western") || path.contains("category/")) {
+            flattenCategoryJson(rawJson)
+        } else if (path.contains("trending")) {
+            rewriteTrendingJson(rawJson)
+        } else if (path.contains("stream")) {
+            rewriteStreamJson(rawJson)
+        } else if (path.endsWith("search") || path.contains("/search")) {
+            rewriteSearchJson(rawJson)
+        } else if (path.contains("/detail/")) {
+            val subjectId = path.substringAfter("/detail/").substringBefore("?").substringBefore("/")
+            rewriteDetailJson(rawJson, subjectId, mockHost, context)
+        } else {
+            rawJson
+        }
+    } catch (_: Exception) {
+        rawJson
+    }
+}
+
+fun rewriteDetailJson(
+    jsonStr: String,
+    subjectId: String,
+    mockHost: String,
+    context: android.content.Context? = null
+): String {
     val moshi = com.squareup.moshi.Moshi.Builder().build()
     val mapAdapter = moshi.adapter(Map::class.java)
     val parsed = mapAdapter.fromJson(jsonStr) as? Map<String, Any?> ?: return jsonStr
@@ -646,23 +732,25 @@ fun rewriteDetailJson(jsonStr: String, subjectId: String, mockHost: String): Str
     
     if (isTvShow) {
         try {
-            // We make a synchronous HTTP request to fetch episodes from the mock server
-            val client = okhttp3.OkHttpClient.Builder()
-                .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-            
-            // Build the URL for the /episodes/{series_id} endpoint
-            val epUrl = "$mockHost/episodes/$subjectId"
-            val request = okhttp3.Request.Builder()
-                .url(epUrl)
-                .header("User-Agent", "MovieBoxPro/16.2.1 (Android 12; Pixel 6)")
-                .build()
-            
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful) {
-                val epJson = response.body?.string()
-                if (!epJson.isNullOrEmpty()) {
+            val isLocal = mockHost.isBlank() || mockHost.contains("127.0.0.1:3000") || mockHost.contains("localhost:3000")
+            val epJson: String? = if (isLocal && context != null) {
+                val (code, body) = MovieBoxLocalRouter.getInstance(context)
+                    .routeRequest("GET", "/episodes/$subjectId", "", "")
+                if (code in 200..299) body else null
+            } else {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val epUrl = "$mockHost/episodes/$subjectId"
+                val request = okhttp3.Request.Builder()
+                    .url(epUrl)
+                    .header("User-Agent", "MovieBoxPro/16.2.1 (Android 12; Pixel 6)")
+                    .build()
+                val response = client.newCall(request).execute()
+                if (response.isSuccessful) response.body?.string() else null
+            }
+            if (!epJson.isNullOrEmpty()) {
                     val epParsed = mapAdapter.fromJson(epJson) as? Map<String, Any?>
                     val epData = epParsed?.get("data") as? Map<String, Any?>
                     val seasons = epData?.get("seasons") as? List<Map<String, Any?>>
@@ -713,7 +801,6 @@ fun rewriteDetailJson(jsonStr: String, subjectId: String, mockHost: String): Str
                         mutableData["seasonList"] = seasonList
                     }
                 }
-            }
         } catch (e: Exception) {
             e.printStackTrace()
         }

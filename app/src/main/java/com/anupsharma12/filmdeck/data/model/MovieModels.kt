@@ -45,7 +45,9 @@ data class MovieSubject(
     val resourceDetectors: List<ResourceDetector> = emptyList(),
     val blurHash: String? = null,
     val averageHue: String? = null,
-    val backdrop: String? = null
+    val backdrop: String? = null,
+    val deepLink: String = "",
+    val itemType: String = "SUBJECT"
 )
 
 @JsonClass(generateAdapter = true)
@@ -67,7 +69,9 @@ data class ResourceDetector(
 @JsonClass(generateAdapter = true)
 data class PlayInfo(
     val streamList: List<StreamItem> = emptyList(),
-    val subTitleList: List<SubtitleItem> = emptyList()
+    val subTitleList: List<SubtitleItem> = emptyList(),
+    val skipIntroStartSec: Int? = null,
+    val skipIntroEndSec: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -111,14 +115,37 @@ data class CategorySection(
     val type: String = "SUBJECTS_MOVIE",
     val items: List<MovieSubject> = emptyList(),
     val deepLink: String = "",
-    val rankingListId: String = ""
+    val rankingListId: String = "",
+    val cardShape: String = "PORTRAIT"
+)
+
+data class StaffProfile(
+    val staffId: String,
+    val name: String,
+    val role: String = "",
+    val avatar: String = "",
+    val bio: String = "",
+    val filmography: List<MovieSubject> = emptyList()
+)
+
+data class CollectionDetail(
+    val title: String,
+    val bannerUrl: String = "",
+    val items: List<MovieSubject> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class RankingCategory(
+    val name: String = "",
+    val type: String = ""
 )
 
 @JsonClass(generateAdapter = true)
 data class HomeListData(
     val list: List<MovieSubject> = emptyList(),
     val items: List<MovieSubject> = emptyList(),
-    val sections: List<CategorySection> = emptyList()
+    val sections: List<CategorySection> = emptyList(),
+    val categories: List<RankingCategory> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -432,6 +459,15 @@ class MovieSubjectAdapter {
             dubsList.addAll(dubsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() })
         }
 
+        val deepLink = (item["deepLink"] ?: map["deepLink"] ?: item["url"] ?: map["url"] ?: "").toString()
+        val itemTypeRaw = (item["itemType"] ?: map["itemType"] ?: "").toString().trim()
+        val itemType = when {
+            itemTypeRaw.isNotEmpty() -> itemTypeRaw
+            deepLink.contains("/home/category", ignoreCase = true) || deepLink.contains("categoryType=", ignoreCase = true) -> "COLLECTION"
+            deepLink.contains("/movie/detail", ignoreCase = true) -> "SUBJECT"
+            else -> "SUBJECT"
+        }
+
         return MovieSubject(
             id = id,
             name = name,
@@ -449,7 +485,9 @@ class MovieSubjectAdapter {
             resourceDetectors = detectorsList,
             blurHash = blurHash,
             averageHue = averageHue,
-            backdrop = backdropUrl
+            backdrop = backdropUrl,
+            deepLink = deepLink,
+            itemType = itemType
         )
     }
 
@@ -470,6 +508,9 @@ class MovieSubjectAdapter {
             "dubs" to subject.dubs,
             "blurHash" to subject.blurHash,
             "averageHue" to subject.averageHue,
+            "backdrop" to subject.backdrop,
+            "deepLink" to subject.deepLink,
+            "itemType" to subject.itemType,
             "seasonList" to subject.seasonList.map { s ->
                 mapOf(
                     "season" to s.season,

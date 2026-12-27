@@ -22,7 +22,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.WifiOff
+import kotlinx.coroutines.launch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshotFlow
@@ -45,6 +47,7 @@ import com.anupsharma12.filmdeck.data.network.OttPlatform
 import com.anupsharma12.filmdeck.data.network.TmdbOttService
 import com.anupsharma12.filmdeck.data.model.CategorySection
 import com.anupsharma12.filmdeck.data.model.MovieSubject
+import com.anupsharma12.filmdeck.data.model.RankingCategory
 import com.anupsharma12.filmdeck.ui.components.DashboardShimmerScreen
 import com.anupsharma12.filmdeck.ui.components.MovieGridItem
 import com.anupsharma12.filmdeck.ui.theme.*
@@ -60,6 +63,9 @@ fun HomeScreen(viewModel: MovieViewModel) {
     val favorites by viewModel.favoritesList.collectAsState()
 
     var selectedCatalogSection by remember { mutableStateOf<CategorySection?>(null) }
+    var filterSheetConfig by remember { mutableStateOf<Triple<Int, String, String>?>(null) }
+    var selectedCollectionItem by remember { mutableStateOf<Pair<CategorySection, MovieSubject>?>(null) }
+    var selectedStaffItem by remember { mutableStateOf<MovieSubject?>(null) }
     var selectedOttPlatform by remember { mutableStateOf<OttPlatform?>(null) }
 
     val validSections = remember(categorySections) {
@@ -69,19 +75,13 @@ fun HomeScreen(viewModel: MovieViewModel) {
             !sec.title.contains("Banner", ignoreCase = true) &&
             !sec.type.contains("SPOTLIGHT", ignoreCase = true) &&
             !sec.title.contains("Spotlight", ignoreCase = true) &&
-            !sec.title.equals("Categories", ignoreCase = true) &&
-            !sec.title.contains("Star", ignoreCase = true) &&
-            !sec.title.contains("Actor", ignoreCase = true) &&
             !sec.title.contains("Short", ignoreCase = true) &&
             !sec.title.contains("Join Us", ignoreCase = true) &&
             !sec.title.contains("Watch on TV", ignoreCase = true) &&
             !sec.title.contains("Get Free Premium", ignoreCase = true) &&
             !sec.title.contains("Diwali", ignoreCase = true) &&
             !sec.title.contains("Offer", ignoreCase = true) &&
-            !sec.type.contains("SINGLE_IMAGE", ignoreCase = true) &&
-            !sec.type.contains("FILTER", ignoreCase = true) &&
-            !sec.type.contains("ACTOR", ignoreCase = true) &&
-            !sec.type.contains("STAR", ignoreCase = true)
+            !sec.type.contains("SINGLE_IMAGE", ignoreCase = true)
         }
     }
 
@@ -378,65 +378,73 @@ fun HomeScreen(viewModel: MovieViewModel) {
 
             // Category Content & Thematic Sections
             if (validSections.size > 1) {
-                // Multi-section feed (e.g. Home with Trending, Latest, Popular, etc.): horizontal shelves
                 validSections.forEachIndexed { index, section ->
                     item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = if (index == 0) 4.dp else 20.dp)
-                        ) {
-                            val showSectionTitle = index > 0 && section.title.isNotBlank()
-                            if (showSectionTitle) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = section.title,
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = TextPrimary
-                                    )
-                                    // "ALL" button shown on sections after the first section (index > 0)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { selectedCatalogSection = section }
-                                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = "ALL",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TextSecondary
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.ChevronRight,
-                                            contentDescription = "All",
-                                            tint = TextSecondary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
+                        MovieBoxSectionRow(
+                            section = section,
+                            index = index,
+                            onSeeAll = { selectedCatalogSection = section },
+                            onItemClick = { clicked ->
+                                val secShape = section.cardShape.uppercase()
+                                val iType = clicked.itemType.uppercase()
+                                val isMovieDetail = clicked.deepLink.contains("/movie/detail", ignoreCase = true)
+                                val isCategoryCollection = clicked.deepLink.contains("/home/category", ignoreCase = true) ||
+                                    clicked.deepLink.contains("categoryType=", ignoreCase = true)
+                                when {
+                                    secShape == "CHIP" || iType == "FILTER" -> {
+                                        val label = clicked.name.trim()
+                                        var chId = when (viewModel.selectedCategoryTab) {
+                                            8 -> 1006
+                                            2, 5 -> 2
+                                            else -> 1
+                                        }
+                                        val knownCountries = setOf("Japan", "United States", "United Kingdom", "France", "China", "Korea", "India")
+                                        var country = if (label in knownCountries) label else "All"
+                                        var genre = if (label != "All" && label !in knownCountries) label else "All"
+                                        when {
+                                            label.equals("All", ignoreCase = true) -> {
+                                                genre = "All"
+                                                country = "All"
+                                            }
+                                            label.equals("All Movies", ignoreCase = true) -> {
+                                                chId = 1
+                                                genre = "All"
+                                                country = "All"
+                                            }
+                                            label.equals("All Dramas", ignoreCase = true) || label.equals("All Series", ignoreCase = true) -> {
+                                                chId = 2
+                                                genre = "All"
+                                                country = "All"
+                                            }
+                                        }
+                                        val dl = clicked.deepLink
+                                        if (dl.contains("filterType=")) {
+                                            try {
+                                                val ftRaw = android.net.Uri.parse(dl).getQueryParameter("filterType")
+                                                if (!ftRaw.isNullOrBlank()) {
+                                                    val ftJson = org.json.JSONObject(ftRaw)
+                                                    val ftCountry = ftJson.optString("country", "")
+                                                    val ftGenre = ftJson.optString("genre", "")
+                                                    if (ftCountry.isNotBlank() && !ftCountry.equals("All", ignoreCase = true)) {
+                                                        country = ftCountry
+                                                    }
+                                                    if (ftGenre.isNotBlank() && !ftGenre.equals("All", ignoreCase = true) && chId != 1006) {
+                                                        genre = ftGenre
+                                                    }
+                                                }
+                                            } catch (_: Exception) {}
+                                        }
+                                        filterSheetConfig = Triple(chId, genre, country)
                                     }
+                                    secShape == "STAR" || iType == "STAFF" -> selectedStaffItem = clicked
+                                    isCategoryCollection || iType == "COLLECTION" ||
+                                        (!isMovieDetail && iType != "SUBJECT" && (secShape == "SQUARE" || secShape == "WIDE" || secShape == "TALL_CARD")) -> {
+                                        selectedCollectionItem = section to clicked
+                                    }
+                                    else -> viewModel.selectSubject(clicked)
                                 }
                             }
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                val uniqueSectionItems = section.items.distinctBy { it.id }
-                                items(uniqueSectionItems, key = { it.id }) { movie ->
-                                    MovieGridItem(movie) {
-                                        viewModel.selectSubject(movie)
-                                    }
-                                }
-                            }
-                        }
+                        )
                     }
                 }
             } else {
@@ -529,6 +537,58 @@ fun HomeScreen(viewModel: MovieViewModel) {
             }
         }
     }
+
+    filterSheetConfig?.let { (chId, genre, country) ->
+        MovieBoxFilterSheet(
+            initialChannelId = chId,
+            initialGenre = genre,
+            initialCountry = country,
+            viewModel = viewModel,
+            onSelectSubject = {
+                filterSheetConfig = null
+                viewModel.selectSubject(it)
+            },
+            onDismiss = { filterSheetConfig = null }
+        )
+    }
+
+    selectedCollectionItem?.let { (sec, item) ->
+        val rawId = Regex("""[?&](?:id|opId|playlistId|rankingListId|categoryType)=([^&]+)""")
+            .find(item.deepLink)?.groupValues?.getOrNull(1)
+            ?: item.id.ifBlank { sec.rankingListId }
+        val kind = when {
+            item.deepLink.contains("ranking", ignoreCase = true) || sec.cardShape == "RANKED" -> "RANKING"
+            item.deepLink.contains("playlist", ignoreCase = true) -> "PLAYLIST"
+            item.deepLink.contains("/home/category", ignoreCase = true) || item.deepLink.contains("categoryType=", ignoreCase = true) -> "CATEGORY"
+            else -> "COLLECTION"
+        }
+        MovieBoxCollectionSheet(
+            id = rawId,
+            kind = kind,
+            title = item.name.ifBlank { sec.title },
+            fallbackBanner = item.backdrop ?: item.poster,
+            viewModel = viewModel,
+            onSelectSubject = {
+                selectedCollectionItem = null
+                viewModel.selectSubject(it)
+            },
+            onDismiss = { selectedCollectionItem = null }
+        )
+    }
+
+    selectedStaffItem?.let { staff ->
+        MovieBoxStaffSheet(
+            staffId = staff.id,
+            fallbackName = staff.name,
+            fallbackAvatar = staff.poster,
+            viewModel = viewModel,
+            onSelectSubject = {
+                selectedStaffItem = null
+                viewModel.selectSubject(it)
+            },
+            onDismiss = { selectedStaffItem = null }
+        )
+    }
 }
 
 /**
@@ -579,7 +639,18 @@ fun AllCatalogScreen(
 ) {
     BackHandler(onBack = onBack)
 
+    val coroutineScope = rememberCoroutineScope()
     var catalogItems by remember(section) { mutableStateOf<List<com.anupsharma12.filmdeck.data.model.MovieSubject>>(emptyList()) }
+    var rankingCategories by remember(section) { mutableStateOf<List<RankingCategory>>(emptyList()) }
+    var selectedRankingCatType by remember(section) {
+        val dl = section?.deepLink ?: ""
+        val initial = when {
+            dl.contains("category=") -> dl.substringAfter("category=").substringBefore("&")
+            dl.contains("categoryType=") -> dl.substringAfter("categoryType=").substringBefore("&")
+            else -> null
+        }
+        mutableStateOf(initial)
+    }
     var isLoadingCatalog by remember(section) { mutableStateOf(false) }
     var isAppendingPage by remember(section) { mutableStateOf(false) }
     var currentPage by remember(section) { mutableStateOf(1) }
@@ -589,8 +660,23 @@ fun AllCatalogScreen(
         viewModel.isAniFam && section?.deepLink?.startsWith("anifam://browse") == true
     }
 
-    val isMovieBoxRanking = remember(section, viewModel.isAniFam) {
+    val isMovieBoxPlaylist = remember(section, viewModel.isAniFam) {
         section != null && !viewModel.isAniFam && (
+            section.deepLink.contains("playlist", ignoreCase = true) ||
+            section.deepLink.contains("label=", ignoreCase = true) ||
+            section.deepLink.contains("recType=", ignoreCase = true)
+        )
+    }
+
+    val isMovieBoxGenreTop = remember(section, viewModel.isAniFam, isMovieBoxPlaylist) {
+        section != null && !viewModel.isAniFam && !isMovieBoxPlaylist && (
+            section.deepLink.contains("/home/category", ignoreCase = true) ||
+            section.deepLink.contains("categoryType=", ignoreCase = true)
+        )
+    }
+
+    val isMovieBoxRanking = remember(section, viewModel.isAniFam, isMovieBoxGenreTop, isMovieBoxPlaylist) {
+        section != null && !viewModel.isAniFam && !isMovieBoxGenreTop && !isMovieBoxPlaylist && (
             section.deepLink.contains("/rank/all", ignoreCase = true) ||
             section.deepLink.contains("rank_all", ignoreCase = true) ||
             section.type.equals("RANKING", ignoreCase = true) ||
@@ -616,12 +702,42 @@ fun AllCatalogScreen(
             } finally {
                 isLoadingCatalog = false
             }
+        } else if (isMovieBoxPlaylist && section != null) {
+            isLoadingCatalog = true
+            try {
+                val fullList = viewModel.getPlaylistContentForSection(section)
+                if (fullList.isNotEmpty()) {
+                    catalogItems = fullList
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            } finally {
+                isLoadingCatalog = false
+            }
+        } else if (isMovieBoxGenreTop && section != null) {
+            isLoadingCatalog = true
+            try {
+                val fullList = viewModel.getGenreTopForSection(section)
+                if (fullList.isNotEmpty()) {
+                    catalogItems = fullList
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            } finally {
+                isLoadingCatalog = false
+            }
         } else if (isMovieBoxRanking && section != null) {
             isLoadingCatalog = true
             try {
-                val fullList = viewModel.getRankingListForSection(section)
+                val (fullList, cats) = viewModel.getRankingListWithCategoriesForSection(section)
                 if (fullList.isNotEmpty()) {
                     catalogItems = fullList
+                }
+                if (cats.isNotEmpty()) {
+                    rankingCategories = cats
+                    if (selectedRankingCatType.isNullOrBlank() || cats.none { it.type == selectedRankingCatType }) {
+                        selectedRankingCatType = cats.first().type
+                    }
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -718,8 +834,360 @@ fun AllCatalogScreen(
             }
         }
 
-        // 3-Column Content Grid for the selected section
-        if (displayList.isEmpty()) {
+        // MovieBox-style Ranking split layout when categories are present, otherwise 3-column grid
+        if (rankingCategories.isNotEmpty() && section != null) {
+            val activeCatName = rankingCategories.firstOrNull { it.type == selectedRankingCatType }?.name ?: screenTitle
+            Row(modifier = Modifier.fillMaxSize()) {
+                // Left category sidebar
+                LazyColumn(
+                    modifier = Modifier
+                        .width(104.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xFF141418)),
+                    contentPadding = PaddingValues(vertical = 8.dp)
+                ) {
+                    items(rankingCategories, key = { it.type }) { cat ->
+                        val isSelected = cat.type == selectedRankingCatType
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isSelected) ObsidianDark else Color.Transparent)
+                                .clickable {
+                                    if (cat.type != selectedRankingCatType) {
+                                        selectedRankingCatType = cat.type
+                                        coroutineScope.launch {
+                                            isLoadingCatalog = true
+                                            try {
+                                                val (items, _) = viewModel.getRankingListWithCategoriesForSection(section, cat.type)
+                                                catalogItems = items
+                                            } finally {
+                                                isLoadingCatalog = false
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 14.dp, horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(18.dp)
+                                    .background(
+                                        if (isSelected) Color(0xFF10B981) else Color.Transparent,
+                                        RoundedCornerShape(2.dp)
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = cat.name,
+                                color = if (isSelected) Color(0xFF10B981) else TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // Right ranked cards list
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 12.dp)
+                ) {
+                    Text(
+                        text = activeCatName,
+                        color = TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+                    if (isLoadingCatalog && displayList.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = CinematicRed)
+                        }
+                    } else if (displayList.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No items found", color = TextSecondary, fontSize = 14.sp)
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 80.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            itemsIndexed(displayList, key = { _, m -> m.id }) { idx, movie ->
+                                val rankNum = (idx + 1).toString().padStart(2, '0')
+                                val badgeColor = when (idx) {
+                                    0 -> Color(0xFFEC4899)
+                                    1 -> Color(0xFFEA580C)
+                                    2 -> Color(0xFFF59E0B)
+                                    else -> Color(0xFF2563EB)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { viewModel.selectSubject(movie) },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(86.dp)
+                                            .height(120.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(ObsidianCard)
+                                    ) {
+                                        AsyncImage(
+                                            model = com.anupsharma12.filmdeck.util.ImageOptimizer.getOptimalUrl(movie.poster, 360),
+                                            contentDescription = movie.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .background(
+                                                    badgeColor,
+                                                    RoundedCornerShape(bottomEnd = 8.dp)
+                                                )
+                                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(
+                                                text = if (idx < 3) "TOP\n$rankNum" else rankNum,
+                                                color = Color.White,
+                                                fontSize = 9.sp,
+                                                lineHeight = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(120.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = movie.name,
+                                            color = TextPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (!movie.rating.isNullOrBlank() && movie.rating != "0" && movie.rating != "0.0") {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Star,
+                                                        contentDescription = null,
+                                                        tint = AccentAmber,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = movie.rating,
+                                                        color = AccentAmber,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            } else {
+                                                Spacer(modifier = Modifier.width(1.dp))
+                                            }
+                                            Button(
+                                                onClick = { viewModel.selectSubject(movie) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFF10B981)
+                                                ),
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                modifier = Modifier.height(34.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PlayArrow,
+                                                    contentDescription = "Play",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Play",
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if ((isMovieBoxGenreTop || isMovieBoxPlaylist) && displayList.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 80.dp)
+            ) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(170.dp)
+                    ) {
+                        AsyncImage(
+                            model = com.anupsharma12.filmdeck.util.ImageOptimizer.getOptimalUrl(displayList.first().poster, 720),
+                            contentDescription = screenTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Black.copy(alpha = 0.2f), ObsidianDark)
+                                    )
+                                )
+                        )
+                        Text(
+                            text = screenTitle,
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 16.dp)
+                        )
+                    }
+                }
+                itemsIndexed(displayList, key = { _, m -> m.id }) { idx, movie ->
+                    val rankNum = (idx + 1).toString().padStart(2, '0')
+                    val badgeColor = when (idx) {
+                        0 -> Color(0xFFEC4899)
+                        1 -> Color(0xFFEA580C)
+                        2 -> Color(0xFFF59E0B)
+                        else -> Color(0xFF2563EB)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.selectSubject(movie) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(92.dp)
+                                .height(130.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianCard)
+                        ) {
+                            AsyncImage(
+                                model = com.anupsharma12.filmdeck.util.ImageOptimizer.getOptimalUrl(movie.poster, 360),
+                                contentDescription = movie.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .background(badgeColor, RoundedCornerShape(bottomEnd = 8.dp))
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = if (idx < 3) "TOP\n$rankNum" else rankNum,
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    lineHeight = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = movie.name,
+                                    color = TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!movie.rating.isNullOrBlank() && movie.rating != "0" && movie.rating != "0.0") {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Star,
+                                            contentDescription = null,
+                                            tint = AccentAmber,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = movie.rating,
+                                            color = AccentAmber,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            if (movie.description.isNotBlank()) {
+                                Text(
+                                    text = movie.description,
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = { viewModel.selectSubject(movie) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                shape = RoundedCornerShape(6.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Play",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (displayList.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

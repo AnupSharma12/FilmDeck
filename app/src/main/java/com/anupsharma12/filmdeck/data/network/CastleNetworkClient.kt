@@ -712,14 +712,14 @@ object CastleNetworkClient {
         val episodesArr = dataObj.optJSONArray("episodes")
         val seasonInfoList = mutableListOf<SeasonInfo>()
 
+        val currentEpList = mutableListOf<EpisodeInfo>()
         if (episodesArr != null && episodesArr.length() > 0) {
-            val epList = mutableListOf<EpisodeInfo>()
             for (i in 0 until episodesArr.length()) {
                 val epObj = episodesArr.optJSONObject(i) ?: continue
                 val epNum = epObj.optInt("number", i + 1)
                 val epTitle = epObj.optString("title", "Episode $epNum")
                 val epStill = epObj.optString("coverImage", coverH)
-                epList.add(
+                currentEpList.add(
                     EpisodeInfo(
                         episode = epNum,
                         title = epTitle,
@@ -728,20 +728,32 @@ object CastleNetworkClient {
                     )
                 )
             }
-            seasonInfoList.add(SeasonInfo(season = 1, episodeList = epList))
-        } else if (seasonsArr != null && seasonsArr.length() > 0) {
+        }
+
+        if (seasonsArr != null && seasonsArr.length() > 0) {
+            var matchedCurrentSeason = false
             for (i in 0 until seasonsArr.length()) {
                 val sObj = seasonsArr.optJSONObject(i) ?: continue
                 val sNum = sObj.optInt("number", i + 1)
                 val sMovieId = sObj.optString("movieId")
-                // Single placeholder episode per season until selected
-                seasonInfoList.add(
-                    SeasonInfo(
-                        season = sNum,
-                        episodeList = listOf(EpisodeInfo(episode = 1, title = "Episode 1", stillPath = coverH))
+                val isCurrentSeason = (!matchedCurrentSeason && sMovieId == cleanId) ||
+                    (!matchedCurrentSeason && i == 0 && currentEpList.isNotEmpty() &&
+                        (0 until seasonsArr.length()).none { idx -> seasonsArr.optJSONObject(idx)?.optString("movieId") == cleanId })
+                if (isCurrentSeason && currentEpList.isNotEmpty()) {
+                    matchedCurrentSeason = true
+                    seasonInfoList.add(SeasonInfo(season = sNum, episodeList = currentEpList))
+                } else {
+                    // Single placeholder episode per season until selected
+                    seasonInfoList.add(
+                        SeasonInfo(
+                            season = sNum,
+                            episodeList = listOf(EpisodeInfo(episode = 1, title = "Episode 1", stillPath = coverH))
+                        )
                     )
-                )
+                }
             }
+        } else if (currentEpList.isNotEmpty()) {
+            seasonInfoList.add(SeasonInfo(season = 1, episodeList = currentEpList))
         }
 
         // Available audio / language tracks & ResourceDetectors
@@ -844,7 +856,7 @@ object CastleNetworkClient {
         if (seasonsArr != null && seasonsArr.length() > 0) {
             for (i in 0 until seasonsArr.length()) {
                 val sObj = seasonsArr.optJSONObject(i) ?: continue
-                if (sObj.optInt("number") == season) {
+                if (sObj.optInt("number", i + 1) == season) {
                     targetMovieId = sObj.optString("movieId", cleanId)
                     break
                 }
@@ -1001,9 +1013,13 @@ object CastleNetworkClient {
         val streams = mutableListOf<StreamItem>()
         val subtitles = mutableListOf<SubtitleItem>()
 
-        // Try 1080p CDN upgrade (replace /720/ with /1080/)
+        val isSignedUrl = baseVideoUrl.contains("Signature=", ignoreCase = true) ||
+            baseVideoUrl.contains("KeyName=", ignoreCase = true) ||
+            baseVideoUrl.contains("Expires=", ignoreCase = true)
+
+        // Try 1080p CDN upgrade (replace /720/ with /1080/) only for unsigned URLs
         var fhd1080Url: String? = null
-        if (baseVideoUrl.contains("/720/")) {
+        if (!isSignedUrl && baseVideoUrl.contains("/720/")) {
             val candidate1080 = baseVideoUrl.replace("/720/", "/1080/")
             try {
                 val probeReq = Request.Builder().url(candidate1080).head().header("User-Agent", "okhttp/4.9.0").build()
@@ -1021,7 +1037,8 @@ object CastleNetworkClient {
             streams.add(StreamItem(quality = "1080p", url = fhd1080Url))
         }
         streams.add(StreamItem(quality = "720p", url = baseVideoUrl))
-        if (baseVideoUrl.contains("/720/")) {
+        // Do NOT rewrite path segments on signed CDN URLs (breaks Google-Edge-Cache Signature -> 403 Error 98)
+        if (!isSignedUrl && baseVideoUrl.contains("/720/")) {
             val p480 = baseVideoUrl.replace("/720/", "/480/")
             if (isPreview) {
                 expandPreviewPlaylistInMemory(p480)

@@ -2,12 +2,13 @@ package com.anupsharma12.filmdeck.worker
 
 import android.content.Context
 import android.os.Build
-import android.util.Base64
 import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -15,6 +16,7 @@ import com.anupsharma12.filmdeck.data.local.HistoryEntity
 import com.anupsharma12.filmdeck.data.local.MovieDatabase
 import com.anupsharma12.filmdeck.data.model.MovieSubject
 import com.anupsharma12.filmdeck.data.network.AniFamRetrofitClient
+import com.anupsharma12.filmdeck.data.network.AppDohDns
 import com.anupsharma12.filmdeck.data.network.CastleNetworkClient
 import com.anupsharma12.filmdeck.data.network.MovieBoxDirectSearchClient
 import com.anupsharma12.filmdeck.data.network.MxPlayerNetworkClient
@@ -26,8 +28,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.util.Calendar
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 class RecommendationAndUpdateWorker(
     appContext: Context,
@@ -37,37 +39,57 @@ class RecommendationAndUpdateWorker(
     companion object {
         private const val TAG = "RecUpdateWorker"
         private const val LEGACY_UNIQUE_WORK_NAME = "filmdeck_periodic_notif_check"
-        private const val UNIQUE_WORK_NAME = "filmdeck_periodic_notif_check_v2"
-        private const val REC_COOLDOWN_MS = 3L * 60 * 60 * 1000 // every 3 hours
-        private const val REC_JITTER_GRACE_MS = 15L * 60 * 1000 // tolerate WorkManager early execution
+        private const val UNIQUE_WORK_NAME = "filmdeck_periodic_notif_check_v3"
+        private const val IMMEDIATE_WORK_NAME = "filmdeck_immediate_notif_check"
+        private const val REC_COOLDOWN_MS = 2L * 60 * 60 * 1000 // every 2 hours (like MovieBox pushGap)
+        private const val REC_JITTER_GRACE_MS = 10L * 60 * 1000 // tolerate WorkManager early execution
 
         fun schedule(context: Context, @Suppress("UNUSED_PARAMETER") history: List<HistoryEntity> = emptyList()) {
             val wm = WorkManager.getInstance(context)
             wm.cancelUniqueWork(LEGACY_UNIQUE_WORK_NAME)
-
-            val prefs = PreferencesManager(context)
-            val now = System.currentTimeMillis()
-            val lastSent = prefs.lastRecommendationNotificationTime
-            val initialDelayMinutes = if (lastSent <= 0L) {
-                10L
-            } else {
-                val elapsed = (now - lastSent).coerceAtLeast(0L)
-                val remaining = (REC_COOLDOWN_MS - elapsed).coerceAtLeast(10L * 60 * 1000L)
-                TimeUnit.MILLISECONDS.toMinutes(remaining).coerceIn(10L, 180L)
-            }
+            wm.cancelUniqueWork("filmdeck_periodic_notif_check_v2")
 
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
 
-            val request = PeriodicWorkRequestBuilder<RecommendationAndUpdateWorker>(3, TimeUnit.HOURS)
+            val intervalMinutes = Random.nextLong(15L, 31L)
+            val request = PeriodicWorkRequestBuilder<RecommendationAndUpdateWorker>(intervalMinutes, TimeUnit.MINUTES)
                 .setConstraints(constraints)
-                .setInitialDelay(initialDelayMinutes, TimeUnit.MINUTES)
                 .build()
 
             wm.enqueueUniquePeriodicWork(
                 UNIQUE_WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+
+            // Also arm AlarmManager fallback so 2-hour checks still fire when the app is closed / Doze-throttled
+            val prefs = PreferencesManager(context)
+            val now = System.currentTimeMillis()
+            val lastSent = prefs.lastRecommendationNotificationTime
+            val nextAlarmDelayMs = if (lastSent <= 0L) {
+                REC_COOLDOWN_MS
+            } else {
+                val elapsed = (now - lastSent).coerceAtLeast(0L)
+                (REC_COOLDOWN_MS - elapsed).coerceAtLeast(15L * 60 * 1000L)
+            }
+            NotificationAlarmReceiver.registerScreenReceiver(context)
+            NotificationAlarmReceiver.scheduleNextAlarm(context, nextAlarmDelayMs)
+        }
+
+        fun enqueueImmediateCheck(context: Context) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+            val request = OneTimeWorkRequestBuilder<RecommendationAndUpdateWorker>()
+                .setConstraints(constraints)
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                IMMEDIATE_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
                 request
             )
         }
@@ -77,6 +99,12 @@ class RecommendationAndUpdateWorker(
         if (!AppNotificationHelper.hasNotificationPermission(applicationContext)) {
             return@withContext Result.success()
         }
+
+        // Ensure DoH DNS and network clients are initialized when woken up in a cold background process
+        try {
+            AppDohDns.init(applicationContext)
+            MxPlayerNetworkClient.init(applicationContext)
+        } catch (_: Exception) {}
 
         val prefs = PreferencesManager(applicationContext)
 
@@ -91,6 +119,7 @@ class RecommendationAndUpdateWorker(
             }
         }
 
+        NotificationAlarmReceiver.scheduleNextAlarm(applicationContext)
         Result.success()
     }
 
@@ -158,9 +187,35 @@ class RecommendationAndUpdateWorker(
         try {
             val dao = MovieDatabase.getDatabase(applicationContext).movieDao()
             val history = dao.getAllHistoryDirect()
-
-            // Filter out dropped titles (<10% watched) and weight by completion + recency
             val now = System.currentTimeMillis()
+            val alreadyNotified = prefs.getNotifiedRecommendationIds()
+            val watchedSubjectIds = history.map { it.subjectId.removePrefix("moviebox_") }.toSet()
+
+            // 1. Primary (fast, works reliably in closed-app background): MovieBox push & notify-bar endpoints
+            val pushItems = MovieBoxDirectSearchClient.fetchPushNotifications(applicationContext)
+            for (push in pushItems) {
+                if (push.messageId in alreadyNotified ||
+                    push.subjectId in alreadyNotified ||
+                    push.subjectId in watchedSubjectIds
+                ) {
+                    continue
+                }
+                AppNotificationHelper.showNewReleaseNotification(
+                    context = applicationContext,
+                    subjectId = push.subjectId,
+                    title = push.title,
+                    subtitle = push.desc.ifBlank { "Now streaming on MovieBox" },
+                    posterUrl = push.posterUrl,
+                    isTvShow = false,
+                    provider = PreferencesManager.PROVIDER_MOVIEBOX
+                )
+                prefs.addNotifiedRecommendationId(push.messageId)
+                prefs.addNotifiedRecommendationId(push.subjectId)
+                prefs.lastRecommendationNotificationTime = now
+                return
+            }
+
+            // 2. Fallback: TMDB + provider discovery
             val fourteenDaysMs = 14L * 24 * 60 * 60 * 1000
             val meaningfulHistory = history.filter { item ->
                 item.totalTime <= 0L || (item.seeTime.toFloat() / item.totalTime.toFloat()) >= 0.10f
@@ -212,7 +267,6 @@ class RecommendationAndUpdateWorker(
             if (candidates.isEmpty()) return
 
             val watchedNames = history.map { normalizeTitle(it.name) }.toSet()
-            val alreadyNotified = prefs.getNotifiedRecommendationIds()
 
             // Check top 12 TMDB candidates for actual streamable availability across providers
             for (candidate in candidates.take(12)) {

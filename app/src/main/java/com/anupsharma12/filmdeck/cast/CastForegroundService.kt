@@ -124,6 +124,9 @@ class CastForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             isCasting = false
+            try {
+                com.anupsharma12.filmdeck.data.network.LocalMovieBoxServer.getInstance(applicationContext).stop()
+            } catch (_: Exception) {}
             stopForegroundService()
             return START_NOT_STICKY
         }

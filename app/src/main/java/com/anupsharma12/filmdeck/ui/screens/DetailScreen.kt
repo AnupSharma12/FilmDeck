@@ -57,6 +57,7 @@ import com.anupsharma12.filmdeck.data.model.MovieSubject
 import com.anupsharma12.filmdeck.data.model.StreamItem
 import com.anupsharma12.filmdeck.data.model.SubtitleItem
 import com.anupsharma12.filmdeck.ui.theme.*
+import com.anupsharma12.filmdeck.ui.components.UniversalDownloadSheet
 import com.anupsharma12.filmdeck.ui.viewmodel.MovieViewModel
 import com.anupsharma12.filmdeck.ui.viewmodel.ActiveDownload
 import kotlinx.coroutines.isActive
@@ -79,6 +80,28 @@ import androidx.compose.ui.draw.rotate
 fun DetailScreen(viewModel: MovieViewModel) {
     val subject = viewModel.selectedSubject ?: return
     val isFav by viewModel.isFavoriteFlow(subject.id).collectAsState(false)
+    val context = LocalContext.current
+    var downloadOptions by remember(subject.id) { mutableStateOf<com.anupsharma12.filmdeck.download.DownloadOptions?>(null) }
+    var isPreparingDownload by remember(subject.id) { mutableStateOf(false) }
+    val downloadScope = rememberCoroutineScope()
+
+    fun openDownloadSheet(episode: Episode? = null) {
+        if (isPreparingDownload) return
+        isPreparingDownload = true
+        downloadScope.launch {
+            val options = runCatching { viewModel.prepareDownloadOptions(subject, episode) }.getOrNull()
+            isPreparingDownload = false
+            if (options == null) {
+                android.widget.Toast.makeText(
+                    context,
+                    "Download options are unavailable for this title",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                downloadOptions = options
+            }
+        }
+    }
 
     BackHandler {
         viewModel.selectedSubject = null
@@ -168,8 +191,13 @@ fun DetailScreen(viewModel: MovieViewModel) {
                             modifier = Modifier.weight(1f)
                         )
                         if (!subject.isTvShow) {
-                            val context = LocalContext.current
-                            IconButton(onClick = { viewModel.downloadMovieDirect(context, subject) }) {
+                            IconButton(onClick = {
+                                if ((viewModel.isCastle || viewModel.isAniFam) && !viewModel.refreshPremiumUnlockStatus()) {
+                                    viewModel.showSupportDialog = true
+                                } else {
+                                    openDownloadSheet(null)
+                                }
+                            }) {
                                 Icon(
                                     imageVector = Icons.Filled.Download,
                                     contentDescription = "Download Movie",
@@ -378,13 +406,12 @@ fun DetailScreen(viewModel: MovieViewModel) {
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        val context = LocalContext.current
                         OutlinedButton(
                             onClick = {
                                 if ((viewModel.isCastle || viewModel.isAniFam) && !viewModel.refreshPremiumUnlockStatus()) {
                                     viewModel.showSupportDialog = true
                                 } else {
-                                    viewModel.downloadMovieDirect(context, subject)
+                                    openDownloadSheet(null)
                                 }
                             },
                             colors = ButtonDefaults.outlinedButtonColors(
@@ -398,9 +425,19 @@ fun DetailScreen(viewModel: MovieViewModel) {
                                 .testTag("download_movie_button"),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Icon(Icons.Filled.Download, contentDescription = "Download Movie", tint = Color.White)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Download Movie", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            if (isPreparingDownload) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Loading options...", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            } else {
+                                Icon(Icons.Filled.Download, contentDescription = "Download Movie", tint = Color.White)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Download Movie", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            }
                         }
                     } else if (!viewModel.isAniFam) {
                         Text(
@@ -523,7 +560,7 @@ fun DetailScreen(viewModel: MovieViewModel) {
                                     if ((viewModel.isCastle || viewModel.isAniFam) && !viewModel.refreshPremiumUnlockStatus()) {
                                         viewModel.showSupportDialog = true
                                     } else {
-                                        viewModel.downloadSingleEpisode(context, subject, ep)
+                                        openDownloadSheet(ep)
                                     }
                                 },
                                 modifier = Modifier.size(36.dp)
@@ -546,6 +583,18 @@ fun DetailScreen(viewModel: MovieViewModel) {
             item {
                 Spacer(modifier = Modifier.height(40.dp))
             }
+        }
+
+        downloadOptions?.let { options ->
+            UniversalDownloadSheet(
+                options = options,
+                resolveVariant = { opts, resId, ep -> viewModel.resolveDownloadVariant(opts, resId, ep) },
+                onDismiss = { downloadOptions = null },
+                onConfirm = { choice ->
+                    downloadOptions = null
+                    viewModel.downloadWithChoice(context, options.subject, choice)
+                }
+            )
         }
     }
 }

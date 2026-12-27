@@ -17,7 +17,7 @@ private val DarkColorScheme = darkColorScheme(
     surface = ObsidianCard,
     onSurface = TextPrimary,
     tertiary = AccentAmber,
-    surfaceVariant = Color(0xFF1C1C21),
+    surfaceVariant = Color(0xFF1F2235),
     onSurfaceVariant = TextSecondary
 )
 
@@ -31,7 +31,7 @@ private val LightColorScheme = lightColorScheme(
     surface = ObsidianCard,
     onSurface = TextPrimary,
     tertiary = AccentAmber,
-    surfaceVariant = Color(0xFF1C1C21),
+    surfaceVariant = Color(0xFF1F2235),
     onSurfaceVariant = TextSecondary
 )
 

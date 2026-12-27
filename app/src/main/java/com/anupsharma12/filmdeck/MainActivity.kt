@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import com.anupsharma12.filmdeck.data.network.LocalMovieBoxServer
+import com.anupsharma12.filmdeck.data.network.MovieBoxLocalRouter
 import com.anupsharma12.filmdeck.ui.screens.MovieBoxApp
 import com.anupsharma12.filmdeck.ui.theme.MyApplicationTheme
 import com.anupsharma12.filmdeck.ui.viewmodel.MovieViewModel
@@ -61,10 +62,10 @@ class MainActivity : AppCompatActivity() {
         
         // Initialize DNS-over-HTTPS before network/image clients
         com.anupsharma12.filmdeck.data.network.AppDohDns.init(applicationContext)
+        com.anupsharma12.filmdeck.data.network.PikaShowNetworkClient.init(applicationContext)
 
-        // Start local MovieBox proxy server automatically inside the phone when opened
-        localServer = LocalMovieBoxServer.getInstance(applicationContext, 3000)
-        localServer?.start()
+        // Pre-warm in-process MovieBox token router without opening any local proxy socket
+        MovieBoxLocalRouter.getInstance(applicationContext)
 
         val imageDispatcher = okhttp3.Dispatcher().apply {
             maxRequests = 128
@@ -106,7 +107,10 @@ class MainActivity : AppCompatActivity() {
             .build()
         coil.Coil.setImageLoader(imageLoader)
 
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.parseColor("#0D0D11"))
+        )
         setContent {
             MyApplicationTheme {
                 MovieBoxApp(viewModel = viewModel)
@@ -124,7 +128,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (!com.anupsharma12.filmdeck.cast.CastForegroundService.isCasting) {
-            localServer?.stop()
+            LocalMovieBoxServer.getInstance(applicationContext, 3000).stop()
         }
     }
 

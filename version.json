@@ -1,7 +1,7 @@
 {
-  "versionName": "2.0",
-  "versionCode": 2,
+  "versionName": "2.1",
+  "versionCode": 17,
   "forceUpdate": false,
-  "changelog": "• Optimized OTT artwork loading",
-  "downloadUrl": "https://github.com/AnupSharma12/FilmDeck/releases/download/v2.0/FilmDeck.apk"
+  "changelog": "• Updated all update checks to FilmDeck\n• Removed Telegram prompts and links\n• Refreshed FilmDeck branding",
+  "downloadUrl": "https://github.com/AnupSharma12/FilmDeck/releases/download/v2.1/FilmDeck.apk"
 }
