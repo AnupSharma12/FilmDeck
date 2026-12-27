@@ -323,7 +323,7 @@ fun OttHubScreen(
                         // Hero Backdrop Image
                         val backdropUrl = heroItem.backdrop ?: heroItem.poster
                         AsyncImage(
-                            model = backdropUrl,
+                            model = remember(backdropUrl) { com.anupsharma12.filmdeck.util.ImageOptimizer.getOptimalUrl(backdropUrl, 1080) },
                             contentDescription = heroItem.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -640,7 +640,7 @@ fun TopTenRankShelf(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF141419))
                 ) {
                     AsyncImage(
-                        model = movie.poster,
+                        model = remember(movie.poster) { com.anupsharma12.filmdeck.util.ImageOptimizer.getOptimalUrl(movie.poster, 360) },
                         contentDescription = movie.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -683,7 +683,7 @@ fun OttStandardShelf(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF141419))
                 ) {
                     AsyncImage(
-                        model = movie.poster,
+                        model = remember(movie.poster) { com.anupsharma12.filmdeck.util.ImageOptimizer.getOptimalUrl(movie.poster, 360) },
                         contentDescription = movie.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -823,7 +823,7 @@ fun OttSearchContent(
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF141419))
                     ) {
                         AsyncImage(
-                            model = movie.poster,
+                            model = remember(movie.poster) { com.anupsharma12.filmdeck.util.ImageOptimizer.getOptimalUrl(movie.poster, 360) },
                             contentDescription = movie.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

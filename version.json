@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0",
-  "versionCode": 1,
+  "versionName": "2.0",
+  "versionCode": 2,
   "forceUpdate": false,
-  "changelog": "• Initial release of FilmDeck v1.0\n• Multi-provider streaming, Live TV & segmented downloads\n• Brand new FilmDeck dark crimson theme & logo",
-  "downloadUrl": "https://github.com/AnupSharma12/FilmDeck/releases/download/v1.0/FilmDeck.apk"
+  "changelog": "• Optimized OTT artwork loading",
+  "downloadUrl": "https://github.com/AnupSharma12/FilmDeck/releases/download/v2.0/FilmDeck.apk"
 }
